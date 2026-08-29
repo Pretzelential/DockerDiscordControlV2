@@ -1,0 +1,153 @@
+# ============================================================================
+#  DockerDiscordControl V2 — default deployment
+#
+#    cp .env.example .env     (or: npm run setup)
+#    docker compose up -d
+#    docker compose logs ddc  <- prints the one-time setup link
+#
+#  The app never touches /var/run/docker.sock. It talks to a socket-proxy
+#  sidecar that exposes only the container endpoints it actually needs, so a
+#  compromise of this app cannot create privileged containers or read secrets
+#  from the daemon.
+#
+#  To use the raw socket instead: docker compose -f compose.direct.yaml up -d
+# ============================================================================
+
+name: ddc
+
+services:
+  ddc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dockerdiscordcontrol:2
+    # Must match settings.selfContainerName so the app can recognise itself and
+    # refuse to ever stop its own container.
+    container_name: ${DDC_SELF_CONTAINER_NAME:-ddc}
+    restart: unless-stopped
+    # PID 1 reaping and signal forwarding, so SIGTERM reaches Node promptly.
+    init: true
+
+    env_file:
+      - .env
+
+    environment:
+      # Set here rather than in .env because they describe *this* topology.
+      DOCKER_HOST: tcp://dockerproxy:2375
+      DATA_DIR: /data
+      DDC_SELF_CONTAINER_NAME: ${DDC_SELF_CONTAINER_NAME:-ddc}
+
+    # One variable controls the port. To publish on a different external port,
+    # change the left-hand side only.
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+
+    volumes:
+      # SQLite database: sessions, settings, managed list, audit log.
+      - ddc-data:/data
+
+    depends_on:
+      - dockerproxy
+
+    networks:
+      # Reaching the proxy, and reaching Discord.
+      - ddc-internal
+      - default
+
+    # ---- hardening --------------------------------------------------------
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const p=process.env.PORT||8080;fetch('http://127.0.0.1:'+p+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # --------------------------------------------------------------------------
+  #  Docker socket proxy — the only thing that sees the real socket.
+  #
+  #  Each variable below is an allow rule; everything unlisted is refused with
+  #  403. CONTAINERS grants listing/inspecting; POST is required for
+  #  start/stop/restart. Note what stays off: EXEC, SECRETS, IMAGES, VOLUMES,
+  #  NETWORKS, SWARM. So even full control of the app cannot exec into a
+  #  container or exfiltrate a swarm secret.
+  # --------------------------------------------------------------------------
+  dockerproxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: ${DDC_SELF_CONTAINER_NAME:-ddc}-dockerproxy
+    restart: unless-stopped
+    init: true
+
+    environment:
+      # Read: list, inspect and read logs of containers.
+      CONTAINERS: 1
+      # Write: start / stop / restart. Required for control to work at all.
+      POST: 1
+      # Version negotiation and the connection test on the settings page.
+      PING: 1
+      VERSION: 1
+
+      # Explicitly denied, so an image update cannot quietly widen access.
+      EXEC: 0
+      SECRETS: 0
+      CONFIGS: 0
+      IMAGES: 0
+      VOLUMES: 0
+      NETWORKS: 0
+      BUILD: 0
+      COMMIT: 0
+      SWARM: 0
+      NODES: 0
+      SERVICES: 0
+      TASKS: 0
+      PLUGINS: 0
+      SYSTEM: 0
+      DISTRIBUTION: 0
+      SESSION: 0
+      AUTH: 0
+      INFO: 0
+      EVENTS: 0
+
+    volumes:
+      # Read-only: the proxy only ever reads the socket file itself.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+    networks:
+      # Internal only — no route to the internet.
+      - ddc-internal
+
+    security_opt:
+      - no-new-privileges:true
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "2"
+
+networks:
+  # No gateway: the proxy cannot phone home, and nothing outside the compose
+  # project can reach it.
+  ddc-internal:
+    internal: true
+  default:
+
+volumes:
+  ddc-data:

@@ -1,0 +1,77 @@
+# ============================================================================
+#  DockerDiscordControl V2 — direct socket deployment
+#
+#    docker compose -f compose.direct.yaml up -d
+#
+#  A standalone alternative to compose.yaml (not an override file). Use it only
+#  if you cannot run the socket-proxy sidecar.
+#
+#  ── Read this before using it ──────────────────────────────────────────────
+#  This mounts the Docker socket read-write into the app container, because
+#  start/stop/restart are POST requests and a read-only mount would refuse them.
+#  Write access to the Docker socket is equivalent to root on the host: anything
+#  that can talk to it can start a privileged container that mounts /.
+#
+#  compose.yaml avoids that by allowing only the container endpoints. Prefer it.
+# ============================================================================
+
+name: ddc
+
+services:
+  ddc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: dockerdiscordcontrol:2
+    container_name: ${DDC_SELF_CONTAINER_NAME:-ddc}
+    restart: unless-stopped
+    init: true
+
+    env_file:
+      - .env
+
+    environment:
+      DOCKER_HOST: unix:///var/run/docker.sock
+      DATA_DIR: /data
+      DDC_SELF_CONTAINER_NAME: ${DDC_SELF_CONTAINER_NAME:-ddc}
+
+    ports:
+      - "${PORT:-8080}:${PORT:-8080}"
+
+    volumes:
+      - ddc-data:/data
+      # Read-write on purpose — see the warning above.
+      - /var/run/docker.sock:/var/run/docker.sock
+
+    # The socket is owned by root:docker on the host. Running as the `node` user
+    # would be denied, so this container runs as root and drops every capability
+    # it does not need instead.
+    user: root
+
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "const p=process.env.PORT||8080;fetch('http://127.0.0.1:'+p+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+volumes:
+  ddc-data:

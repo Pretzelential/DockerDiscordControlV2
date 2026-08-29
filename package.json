@@ -1,0 +1,27 @@
+{
+  "name": "dockerdiscordcontrol-v2",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Discord bot and web interface for monitoring and controlling Docker containers",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "workspaces": [
+    "server",
+    "web"
+  ],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build -w web && npm run build -w server",
+    "start": "node server/dist/index.js",
+    "typecheck": "npm run typecheck -w server && npm run typecheck -w web",
+    "test": "npm run test -w server",
+    "commands:deploy": "npm run commands:deploy -w server",
+    "docker:up": "docker compose up -d --build",
+    "docker:logs": "docker compose logs -f ddc",
+    "docker:down": "docker compose down"
+  }
+}
